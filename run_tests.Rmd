@@ -1,0 +1,200 @@
+---
+title: "Tests for the Angrist & Evans (1998) replication"
+date: "`r format(Sys.Date(), '%B %d, %Y')`"
+output:
+  pdf_document:
+    toc: true
+    extra_dependencies: ["booktabs", "longtable", "array"]
+  html_document:
+    toc: true
+    code_folding: hide
+params:
+  rerun: false
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(message = FALSE, warning = FALSE, comment = NA)
+options(width = 95)
+source(if (file.exists("helpers.R")) "helpers.R" else "tests/helpers.R")
+
+# Run one of the test scripts, or reuse its saved results. What the script prints is kept in output/<script>.txt.
+run_test <- function(script, files) {
+  log <- file.path(out_dir, paste0(script, ".txt"))
+  if (params$rerun || !all(file.exists(log, file.path(out_dir, files)))) {
+    need_data()
+    options(tests.refresh = params$rerun)
+    printed <- capture.output(source(file.path(rep_dir, "tests", paste0(script, ".R")), local = new.env()))
+    writeLines(c(format(Sys.Date(), "Run on %B %d, %Y"), "", printed), log)
+    invisible(gc())
+    cat("Computed just now.")
+  } else cat("Saved results (", sub("Run", "run", readLines(log, n = 1)), "). Set `rerun: true` to recompute them.", sep = "")
+}
+saved <- function(file) fread(file.path(out_dir, file))
+
+# In PDF, columns are as wide as their contents (markdown tables squeeze wide ones until they overlap).
+# align: l, r or, for a column whose text should wrap, a width such as 4cm.
+show_table <- function(d, caption, align, linesep = "") {
+  wrap <- grepl("cm$", align)
+  if (knitr::is_latex_output()) {
+    align[wrap] <- sprintf(">{\\raggedright\\arraybackslash}p{%s}", align[wrap])
+    knitr::kable(d, "latex", caption = caption, align = align, linesep = linesep, booktabs = TRUE, longtable = TRUE, label = NA)
+  } else knitr::kable(d, caption = caption, align = replace(align, wrap, "l"))
+}
+show_log <- function(script) {
+  x <- readLines(file.path(out_dir, paste0(script, ".txt")))[-(1:2)]
+  long <- nchar(x) > 95
+  x[long] <- vapply(x[long], function(s) paste(strwrap(s, 95, exdent = 2), collapse = "\n"), "")
+  cat(x, sep = "\n")
+}
+
+settings_table <- function()
+  setNames(saved("compare_settings_summary.csv"),
+           c("Setting", "Exact matches", "Off by 1", "Differs", "Average gap (SEs)", "Within 0.1 SE"))
+setup_table <- function() {
+  d <- check_setup()
+  setNames(transform(d, file = basename(file)), c("Needed", "File", "Found", "To fix"))
+}
+lnfaminc_table <- function() {
+  d <- saved("definition_lnfaminc.csv")
+  short <- c("log(max(income, 1)) - the posted program" = "posted: log(max(income, 1))",
+             "income below $100 set to $100" = "under $100 set to $100",
+             "income below $1,000 set to $1,000" = "under $1,000 set to $1,000",
+             "zero or negative income dropped" = "zero or negative dropped",
+             "posted rule, duplicated mothers dropped" = "posted, duplicates dropped",
+             "married: average of wife's- and husband's-covariate estimates, duplicates dropped" =
+               "average of wife's and husband's covariates, duplicates dropped")
+  d[, version := fcoalesce(unname(short[version]), version)]
+  setnames(d, "version", "Low incomes")[]
+}
+husbands_table <- function() {
+  d <- saved("definition_husbands.csv")
+  spec <- sub("age: (\\w+), age at first birth: (\\w+), race: (\\w+)", "\\1 / \\2 / \\3", d$spec)
+  spec <- sub("the wife's- and husband's-covariate estimates", "the wife's and husband's versions", spec)
+  spec <- sub("duplicated mothers dropped", "duplicates dropped", spec)
+  data.frame("Covariates: age / age at first birth / race" = spec, Worked = sprintf("%.4f", d$worked),
+             Weeks = sprintf("%.3f", d$weeks), Hours = sprintf("%.3f", d$hours),
+             "Labor income" = sprintf("%.1f", d$labinc), "Gap (SEs)" = sprintf("%.2f", d$mean_gap_se), check.names = FALSE)
+}
+# One block per group of women: the paper's numbers, then ours
+table1_table <- function() {
+  d <- saved("definition_table1.csv")
+  women <- c(w21_35 = "Women 21-35", w36_50 = "Women 36-50", w21_35_2plus = "Women 21-35 with 2+ children",
+             mar21_35_2plus = "Married women 21-35 with 2+ children")
+  version <- c("all women in households (as in tables_1to7.R)" = "everyone",
+               "age and sex not allocated" = "without filled-in age or sex",
+               "children ever born not allocated" = "without filled-in children ever born",
+               "age, sex and children ever born not allocated" = "without any of those three",
+               "... and weeks worked not allocated" = "... or filled-in weeks worked")
+  count <- function(x) formatC(x, format = "d", big.mark = ",")
+  row <- function(...) setNames(data.frame(...), c("Women counted", "Count", "Ratio", "Children", "% with more", "% worked"))
+  do.call(rbind, lapply(names(women), function(g) {
+    x <- d[group == g]
+    rbind(row(women[[g]], "", "", "", "", ""),
+          row("\u00a0\u00a0paper", count(x$n_paper[1]), "", sprintf("%.2f", x$ceb_paper[1]),
+              sprintf("%.1f", x$pct_children_paper[1]), sprintf("%.1f", x$worked_paper[1])),
+          row(paste0("\u00a0\u00a0", fcoalesce(unname(version[x$variant]), x$variant)), count(x$n), sprintf("%.3f", x$n_ratio),
+              sprintf("%.3f", x$mean_ceb), sprintf("%.2f", x$pct_children), sprintf("%.2f", x$pct_worked)))
+  }))
+}
+```
+
+To recompute every result, choose **Knit > Knit with Parameters** and tick `rerun`, or change `rerun: false` to `true` at the top of this file. `README.md` in this folder explains the data files, the settings and every output.
+
+# Setup
+
+The data files this computer has. They are only needed to recompute the results, not to show saved ones.
+
+```{r check-setup}
+show_table(setup_table(), "Data files", c("l", "l", "l", "5cm"))
+```
+
+The authors' files can be downloaded by running this chunk (about 78 MB). It is off by default.
+
+```{r get-authors-data, eval=FALSE}
+get_authors_data()
+```
+
+# Which data setting is closest to the paper?
+
+```{r compare-settings, results='asis'}
+run_test("compare_settings",
+         c("compare_settings_summary.csv", "compare_settings_by_table.csv",
+           "compare_settings_cells.csv"))
+```
+
+The last two columns cover only the estimates in Tables 5-7, measured in the paper's standard errors (SEs).
+
+```{r compare-settings-tables}
+show_table(settings_table(),
+           "Agreement with the 1980 numbers printed in Tables 2-7",
+           c("l", rep("r", 5)))
+show_table(saved("compare_settings_by_table.csv"), "Exact matches by table", rep("r", 6))
+```
+
+# Who differs between the files?
+
+```{r who-differs, results='asis'}
+run_test("who_differs", c("duplicated_mothers_1980.csv", "sample_differences_1980.csv"))
+```
+
+\footnotesize
+
+```{r who-differs-results}
+show_log("who_differs")
+```
+
+\normalsize
+
+# Why are three sets of numbers still off?
+
+```{r definition-tests, results='asis'}
+run_test("definition_tests", c("definition_lnfaminc.csv", "definition_husbands.csv",
+                               "definition_table1.csv"))
+```
+
+```{r lnfaminc-table}
+show_table(lnfaminc_table(),
+           "ln(family income), Table 7: estimate (standard error)",
+           c("4.4cm", rep("r", 4)))
+```
+
+```{r husbands-table}
+show_table(husbands_table(),
+           "Husbands' OLS, Table 7 column (7), by whose covariates are used",
+           c("l", rep("r", 5)))
+```
+
+\clearpage
+
+In the next table, *Ratio* is our count divided by the paper's and *Children* is the average number of children ever born. *% with more* is the share with 2 or more children for the two age groups, and with more than 2 for the two groups that already have 2 or more.
+
+```{r table1-table}
+show_table(table1_table(),
+           "The paper's Table 1 (1980), leaving out Census-filled answers",
+           c("l", rep("r", 5)), linesep = c(rep("", 6), "\\addlinespace"))
+```
+
+# Same results as the original run?
+
+Compares every number above that depends on the data setting with the original run (`reference_cells.csv`).
+
+```{r reference-check}
+keys <- c(cell_keys, "printed")
+ref <- fread(file.path(rep_dir, "tests", "reference_cells.csv"))
+now <- fread(file.path(out_dir, "compare_settings_cells.csv"))
+both <- merge(ref, now, by = keys, suffixes = c("_ref", "_now"))
+settings <- setdiff(names(ref), keys)
+same <- sapply(settings, function(s) {
+  x <- both[[paste0(s, "_ref")]]; y <- both[[paste0(s, "_now")]]
+  sum(abs(x - y) <= 1e-6 * pmax(1, abs(x)))
+})
+show_table(data.frame(Setting = settings, Cells = nrow(ref), "Same as original" = same,
+                      check.names = FALSE, row.names = NULL),
+           "Cells that equal the original run", c("l", "r", "r"))
+```
+
+\footnotesize
+
+```{r session}
+sessionInfo()
+```
